@@ -98,7 +98,12 @@ class Session(httpx.AsyncClient):
         url_parse = urlparse(url)
         url_result = url
         if url_parse.hostname in self.twitter_set:
-            url_result = '{}://{}{}'.format('https', url_parse.hostname, url_parse.path)
+            path_result = url_parse.path
+            match = re.match(self.tweet_pattern, url_parse.path)
+            if match:
+                # drop suffixes like /photo/1 and /video/1, the tweet url covers all its media
+                path_result = '/{}/status/{}'.format(match.group(1), match.group(2))
+            url_result = '{}://{}{}'.format('https', url_parse.hostname, path_result)
         elif url_parse.hostname in self.replace_domain_set:
             match = re.match(self.tweet_pattern, url_parse.path)
             if match:

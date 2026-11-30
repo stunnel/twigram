@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 
-version = '0.2.23'
+version = '0.2.24'
 message = ('*Tweet forward Bot*',
            f'Version: {version}\n',
            '*Usage:*',

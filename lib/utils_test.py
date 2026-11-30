@@ -88,5 +88,30 @@ class TestRetry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(server.calls, 1)
 
 
+class TestRemoveTracker(unittest.TestCase):
+    def setUp(self):
+        self.session = Session()
+
+    def test_media_suffix_is_removed(self):
+        for suffix in ('/photo/1', '/photo/4', '/video/1', '/photo/1/'):
+            url = 'https://x.com/kazegogogo/status/2127092507398091066' + suffix
+            self.assertEqual(self.session.remove_tracker_from_url(url),
+                             'https://x.com/kazegogogo/status/2127092507398091066')
+
+    def test_query_is_removed(self):
+        url = 'https://twitter.com/elonmusk/status/1518623997054918657/photo/1?s=20&t=abc'
+        self.assertEqual(self.session.remove_tracker_from_url(url),
+                         'https://twitter.com/elonmusk/status/1518623997054918657')
+
+    def test_replace_domain_media_suffix_is_removed(self):
+        url = 'https://fxtwitter.com/kazegogogo/status/2127092507398091066/video/1'
+        self.assertEqual(self.session.remove_tracker_from_url(url),
+                         'https://x.com/kazegogogo/status/2127092507398091066')
+
+    def test_non_status_path_is_kept(self):
+        url = 'https://x.com/i/article/1234567890'
+        self.assertEqual(self.session.remove_tracker_from_url(url), url)
+
+
 if __name__ == '__main__':
     unittest.main()

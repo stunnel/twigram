@@ -17,6 +17,11 @@ from lib.richtext import RichText
 from lib import version
 from twitterclient.twitterclient import TwitterClient
 
+MEDIA_GROUP_MAX_ITEMS = 10          # Telegram media group limit
+MEDIA_GROUP_MAX_SIZE = 50 * 1024**2  # Telegram bot API upload limit
+# Telegram answers only after it has processed the whole group, the default read timeout of 5s is too short
+MEDIA_GROUP_TIMEOUT = 600
+
 _url_prefixes = (r'https://(?:www\.|mobile\.|m\.)?twitter\.com/', r'https://x\.com/')
 
 
@@ -209,50 +214,61 @@ class TelegramBot(object):
 
         return False
 
+    @staticmethod
+    def split_media_groups(medias: list[tuple], max_items: int = MEDIA_GROUP_MAX_ITEMS,
+                           max_size: int = MEDIA_GROUP_MAX_SIZE) -> list[list]:
+        """
+        Split medias into groups that Telegram accepts in one request
+        :param medias: [(media, size), ...]
+        :param max_items: Telegram allows at most 10 items in a media group
+        :param max_size: Telegram bot API upload limit of one request
+        :return: [[media, ...], ...]
+        """
+        groups, group, group_size = [], [], 0
+        for media, size in medias:
+            if group and (len(group) >= max_items or group_size + size > max_size):
+                groups.append(group)
+                group, group_size = [], 0
+            group.append(media)
+            group_size += size
+        if group:
+            groups.append(group)
+
+        return groups
+
     async def send_media(self, update: Update, images_path: list[str], videos_path: list[str],
                          text: str | RichText = ''):
-        async def relpy_media_group(caption: str | RichText = ''):
-            if medias_image or medias_video:
-                rich_caption = RichText.coerce(caption)
-                caption_entities = to_message_entities(rich_caption)
-                if total_size > 50 * 1024**2:
-                    self.logger.info('Media group too large, send separately.')
-                    if medias_image:
-                        await update.message.reply_media_group(media=medias_image, caption=rich_caption.text,
-                                                               caption_entities=caption_entities,
-                                                               do_quote=self.quote, write_timeout=600)
-                    if medias_video:
-                        for i in range(len(medias_video)):
-                            await update.message.reply_media_group(
-                                media=[medias_video[i]], caption=rich_caption.text if i == 0 else '',
-                                caption_entities=caption_entities if i == 0 else None,
-                                do_quote=self.quote, write_timeout=600)
-                else:
-                    medias = medias_image + medias_video
-                    await update.message.reply_media_group(media=medias, caption=rich_caption.text,
-                                                           caption_entities=caption_entities,
-                                                           do_quote=self.quote, write_timeout=600)
+        def load(path: str, media_class, **kwargs) -> tuple:
+            # the file is read here, so it can be closed right away
+            with open(path, 'rb') as f:
+                return media_class(media=f, **kwargs), os.path.getsize(path)
 
-        medias_image, medias_video = [], []
-        total_size = 0
-
-        if images_path:
-            for image_path in images_path:
-                total_size += os.path.getsize(image_path)
-                medias_image.append(InputMediaDocument(media=open(image_path, 'rb')))
-
+        medias = [load(image_path, InputMediaDocument) for image_path in images_path]
         for video_path in videos_path:
-            total_size += os.path.getsize(video_path)
             if images_path:
-                medias_video.append(InputMediaDocument(media=open(video_path, 'rb')))
+                # documents can't be mixed with other types in a media group
+                medias.append(load(video_path, InputMediaDocument))
             else:
-                medias_video.append(InputMediaVideo(media=open(video_path, 'rb'), supports_streaming=True))
+                medias.append(load(video_path, InputMediaVideo, supports_streaming=True))
 
-        if RichText.coerce(text).utf16_len() > 1024:
-            await relpy_media_group()
+        rich_text = RichText.coerce(text)
+        text_as_caption = rich_text.utf16_len() <= 1024
+        caption = rich_text.text if text_as_caption else ''
+        caption_entities = to_message_entities(rich_text) if text_as_caption else None
+
+        groups = self.split_media_groups(medias)
+        if len(groups) > 1:
+            self.logger.info('Send %s medias in %s groups.', len(medias), len(groups))
+        for i, group in enumerate(groups):
+            # only the first group carries the caption and quotes the message
+            await update.message.reply_media_group(media=group, caption=caption if i == 0 else '',
+                                                   caption_entities=caption_entities if i == 0 else None,
+                                                   do_quote=self.quote if i == 0 else False,
+                                                   read_timeout=MEDIA_GROUP_TIMEOUT,
+                                                   write_timeout=MEDIA_GROUP_TIMEOUT)
+
+        if not text_as_caption:
             await self.reply_text(update, text)
-        else:
-            await relpy_media_group(caption=text)
 
     async def get_urls(self, message: Message) -> list:
         urls = []

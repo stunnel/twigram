@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from telegram import Update
+from telegram import Update, InputMediaDocument, InputMediaVideo
 
 from telebot.bot import TelegramBot
 from twitterclient.twitterclient import TwitterClient
@@ -96,6 +96,77 @@ class TestErrorReply(unittest.IsolatedAsyncioTestCase):
         await self.bot.error_handler(None, mock.Mock(error=RuntimeError('boom')))
 
         self.assertEqual(self.replies(), [])
+
+
+class TestSendMedia(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        logging.disable(logging.CRITICAL)
+        self.addCleanup(logging.disable, logging.NOTSET)
+
+        self.bot = TelegramBot.__new__(TelegramBot)
+        self.bot.logger = logging.getLogger(__name__)
+        self.bot.quote = True
+        self.update = mock.Mock(spec=Update)
+        self.update.message.reply_media_group = mock.AsyncMock()
+        self.update.message.reply_text = mock.AsyncMock()
+
+        temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(temp_dir.cleanup)
+        self.temp_dir = temp_dir.name
+
+    def files(self, count: int, ext: str = 'jpg') -> list[str]:
+        paths = []
+        for i in range(count):
+            path = os.path.join(self.temp_dir, f'{i}.{ext}')
+            with open(path, 'wb') as f:
+                f.write(b'media')
+            paths.append(path)
+        return paths
+
+    def groups(self):
+        return [call.kwargs for call in self.update.message.reply_media_group.await_args_list]
+
+    async def test_twenty_images_are_sent_in_two_groups(self):
+        await self.bot.send_media(self.update, self.files(20), [], 'text')
+
+        groups = self.groups()
+        self.assertEqual([len(group['media']) for group in groups], [10, 10])
+        self.assertEqual([group['caption'] for group in groups], ['text', ''])
+        self.assertEqual([group['do_quote'] for group in groups], [True, False])
+        self.assertTrue(all(group['read_timeout'] == 600 and group['write_timeout'] == 600 for group in groups))
+        self.assertTrue(all(isinstance(media, InputMediaDocument) for group in groups for media in group['media']))
+
+    async def test_few_medias_are_sent_in_one_group(self):
+        await self.bot.send_media(self.update, self.files(4), [], 'text')
+
+        self.assertEqual([len(group['media']) for group in self.groups()], [4])
+
+    async def test_videos_are_sent_as_documents_with_images(self):
+        await self.bot.send_media(self.update, self.files(9), self.files(3, 'mp4'), 'text')
+
+        groups = self.groups()
+        self.assertEqual([len(group['media']) for group in groups], [10, 2])
+        self.assertTrue(all(isinstance(media, InputMediaDocument) for group in groups for media in group['media']))
+
+    async def test_videos_only_are_sent_as_videos(self):
+        await self.bot.send_media(self.update, [], self.files(2, 'mp4'), 'text')
+
+        self.assertTrue(all(isinstance(media, InputMediaVideo) for media in self.groups()[0]['media']))
+
+    async def test_long_text_is_sent_after_all_groups(self):
+        text = 'a' * 1025
+
+        await self.bot.send_media(self.update, self.files(11), [], text)
+
+        self.assertEqual([group['caption'] for group in self.groups()], ['', ''])
+        self.assertEqual(self.update.message.reply_text.await_args.args[0], text)
+
+    def test_groups_are_split_by_size(self):
+        medias = [('a', 30), ('b', 30), ('c', 10), ('d', 60), ('e', 1)]
+
+        groups = TelegramBot.split_media_groups(medias, max_items=10, max_size=50)
+
+        self.assertEqual(groups, [['a'], ['b', 'c'], ['d'], ['e']])
 
 
 if __name__ == '__main__':
